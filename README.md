@@ -2,20 +2,29 @@
 
 NYC Yellow Taxi analytics project built on a medallion architecture (bronze → silver → gold).
 
-**Disclaimer** - Written via Databricks AI-Genie. It can contain errors.
+**Disclaimer** - 
+* Written via Databricks AI-Genie. 
+* It can contain errors. It is made on a free edition, which prevented creating any custom Unity catalog or schema. 
+* Due to this, the complete medallion architecture in made under workspace(catalog) and default(schema).
 
 ## Project structure
 
 * `Raw Data/` — source files: `taxi_zone_lookup.csv`, `yellow_tripdata_2026-01.parquet` (Jan 2026 yellow taxi trips, ~64 MB), and the TLC data dictionary PDF
 * `mobility_analytics/bronze/` — bronze-layer notebooks:
-  * [Initial batch ingesiton](#notebook-573939973758709) — one-time batch load of the raw files
-  * [Subsequent Stream Ingestion](#notebook-3744223301651798) — Auto Loader stream that picks up new monthly trip files
-* `mobility_analytics/silver/`, `mobility_analytics/gold/` — reserved for the next layers (not yet built)
+  * [Initial batch ingesiton](#notebook-202716205875642) — one-time batch load of the taxi zone lookup (trip loading removed — see Nov 8 log)
+  * [Subsequent Stream Ingestion](#notebook-202716205875643) — Auto Loader stream that picks up new monthly trip files (sole trip ingestion path)
+* `mobility_analytics/silver/` — silver-layer notebooks:
+  * [silver_yellow_taxi_trips](#notebook-202716205875651) — conforms and validates the bronze trips
+  * [silver_taxi_zone](#notebook-202716205875652) — deduplicates the zone lookup
+  * [silver_join](#notebook-202716205875653) — enriches trips with zone/borough names into pickup/dropoff join views
+* `mobility_analytics/gold/` — gold-layer notebooks:
+  * [gold_aggregations](#notebook-4287280999591709) — exploratory start on gold aggregations (not yet built)
 
 ## Data locations
 
 * Unity Catalog volumes: `workspace.default.raw_data` (raw file staging), `workspace.default.taxi_trip_data` (streaming source for Auto Loader), `workspace.default.checkpoints` (stream checkpoint + schema location)
 * Bronze tables: `workspace.default.bronze_taxi_zone_lookup`, `workspace.default.bronze_yellow_taxi_trips`
+* Silver tables: `workspace.default.silver_yellow_taxi_trips`, `workspace.default.silver_taxi_zone_lookup`, `workspace.default.silver_pickup_join`, `workspace.default.silver_dropoff_join` (all built Nov 8 — silver trips and both join views currently carry duplicated rows, see work log)
 
 ## Work log
 
@@ -42,3 +51,24 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
   * Deduplicate `bronze_yellow_taxi_trips` (stream-loaded rows are identifiable by `start_tmstp IS NULL`).
   * Do not re-run the batch notebook while it writes with `mode("overwrite")` — it would erase months appended by the stream.
   * Add `start_tmstp`/`end_tmstp` audit columns to the stream so its rows match the batch-loaded rows.
+
+### Sunday, Nov 8, 2026
+
+* Closed out the bronze duplicate-ingestion follow-ups from Nov 7:
+  * Added `start_tmstp`/`end_tmstp` audit columns to the [Subsequent Stream Ingestion](#notebook-202716205875643) stream so stream-loaded rows match the batch convention.
+  * Trimmed [Initial batch ingesiton](#notebook-202716205875642) to zone-lookup loading only — trips now enter bronze exclusively through the Auto Loader stream, removing the batch-vs-stream double-write risk entirely.
+  * Verified `bronze_yellow_taxi_trips` is back to exactly one copy of the January file: 3,724,889 rows, all carrying today's stream-run `start_tmstp` (~03:33 UTC).
+* Built the silver layer:
+  * [silver_yellow_taxi_trips](#notebook-202716205875651) — streaming read of bronze; cast/renamed columns (`vendor_id`, `pickup_datetime`, `dropoff_datetime`, `pickup_location_id`, `dropoff_location_id`, ...); derived `trip_duration` (minutes, 2-dp); added `silver_processed_at`; applied validity filters (non-null timestamps/locations/amounts, non-negative fare/tip/total, pickup ≤ dropoff, positive duration, distinct non-zero pickup vs dropoff zones); `writeStream` append with `Trigger.AvailableNow` to `workspace.default.silver_yellow_taxi_trips` (checkpoint at `/Volumes/workspace/default/checkpoints/silver/`).
+  * [silver_taxi_zone](#notebook-202716205875652) — filtered `Zone != 'N/A'` and deduplicated on `LocationID`; `writeStream` append to `workspace.default.silver_taxi_zone_lookup` — 264 rows (checkpoint at `/Volumes/workspace/default/checkpoints/silver/taxi_zone`).
+* Found a new duplication in silver trips: `silver_yellow_taxi_trips` holds 6,945,060 rows — the notebook ran twice ~45 s apart (04:59:09 and 04:59:55 UTC) and each run appended the full set of 3,472,530 valid rows. Same failure mode as the bronze incident: the checkpoint state did not dedupe between runs, so everything was re-appended.
+* Started [silver_join](#notebook-202716205875653) — trip enrichment with zone/borough names:
+  * Added `payment_type_desc` (0 Flex Fare, 1 Credit card, 2 Cash, 3 No charge, 4 Dispute, 5 Unknown, 6 Voided trip) and `vendor_name` (1 Creative Mobile Technologies, 2 Curb Mobility, 6 Myle Technologies, 7 Helix); dropped rows with unmapped payment types.
+  * Inner-joined trips to zones twice — once on `pickup_location_id`, once on `dropoff_location_id` — with curated column sets for the pickup and dropoff views.
+  * First `writeStream` attempt (10:50 UTC) failed with `STATE_STORE_CHECKPOINT_LOCATION_NOT_EMPTY` — the checkpoint `/Volumes/workspace/default/checkpoints/silver/df_pickup_join/` still held state from an earlier attempt, so the stream refused to start on batch 0 and both join tables were created empty.
+  * Cleared the stale checkpoint state and re-ran the notebook (~11:33 UTC): both streams completed and populated the tables — `silver_pickup_join` = 6,939,942 rows, `silver_dropoff_join` = 6,937,216 rows. Both join views inherit the silver-trips duplication (~2× the single-pass expectation of ~3.47M rows) because they were built over the still-duplicated `silver_yellow_taxi_trips`.
+* Started the gold layer with the [gold_aggregations](#notebook-4287280999591709) notebook — exploratory `SELECT` against bronze only; no aggregations written yet.
+* Known follow-ups:
+  * Deduplicate or rebuild `silver_yellow_taxi_trips` (drop the second 3,472,530-row append), then re-run `silver_join` with fresh checkpoints so the join views are rebuilt from clean data.
+  * Build the gold aggregations (borough/zone-level metrics) on top of the join views.
+ 
