@@ -42,4 +42,3 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
   * Deduplicate `bronze_yellow_taxi_trips` (stream-loaded rows are identifiable by `start_tmstp IS NULL`).
   * Do not re-run the batch notebook while it writes with `mode("overwrite")` — it would erase months appended by the stream.
   * Add `start_tmstp`/`end_tmstp` audit columns to the stream so its rows match the batch-loaded rows.
-* Notebook execution results, README, and the data-dictionary PDF are still uncommitted; next step: commit and push, then build the silver layer.
