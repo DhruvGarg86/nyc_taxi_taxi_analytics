@@ -3,9 +3,9 @@
 NYC Yellow Taxi analytics project built on a medallion architecture (bronze → silver → gold).
 
 **Disclaimer** - 
-* Written via Databricks AI-Genie. 
-* It can contain errors. It is made on a free edition, which prevented creating any custom Unity catalog or schema. 
-* Due to this, the complete medallion architecture in made under workspace(catalog) and default(schema).
+* This document is writte via Databricks AI-Genie. It can contain errors.
+* It is made on a free edition, which prevented creating any custom Unity catalog or schema. 
+* Due to this, the complete medallion architecture is made under workspace(catalog) and default(schema).
 
 ## Project structure
 
