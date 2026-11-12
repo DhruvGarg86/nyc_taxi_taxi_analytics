@@ -18,14 +18,14 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
   * [silver_taxi_zone](#notebook-641325409170059) — deduplicates the zone lookup
   * [silver_join](#notebook-641325409170058) — enriches trips with zone/borough names into pickup/dropoff join views
 * `mobility_analytics/gold/` — gold-layer notebooks:
-  * [gold_aggregations](#notebook-641325409170055) — builds `gold_pickup_zone_summary`: pickups per day, taxi zone, and borough
+  * [gold_aggregations](#notebook-641325409170055) — builds the gold aggregates: `gold_pickup_zone_summary` (pickups per day, zone, borough), `gold_dropoff_zone_summary`, and `gold_daily_trip_summary` (daily trips, fare, revenue, tips, averages)
 
 ## Data locations
 
 * Unity Catalog volumes: `workspace.default.raw_data` (raw file staging), `workspace.default.taxi_trip_data` (streaming source for Auto Loader), `workspace.default.checkpoints` (stream checkpoint + schema location)
 * Bronze tables: `workspace.default.bronze_taxi_zone_lookup`, `workspace.default.bronze_yellow_taxi_trips`
-* Silver tables: `workspace.default.silver_yellow_taxi_trips`, `workspace.default.silver_taxi_zone_lookup`, `workspace.default.silver_pickup_join`, `workspace.default.silver_dropoff_join` (all built Nov 8 — silver trips and both join views currently carry duplicated rows, see work log)
-* Gold tables: `workspace.default.gold_pickup_zone_summary` (day × zone × borough pickup counts, built Nov 10 — still inherits the silver duplication, see work log)
+* Silver tables: `workspace.default.silver_yellow_taxi_trips`, `workspace.default.silver_taxi_zone_lookup`, `workspace.default.silver_pickup_join`, `workspace.default.silver_dropoff_join` (trips and both join views rebuilt clean on Nov 12 — the Nov 8 duplication is resolved)
+* Gold tables: `workspace.default.gold_pickup_zone_summary` (rebuild pending — currently empty, see work log), `workspace.default.gold_dropoff_zone_summary` (built Nov 12 but currently aggregates pickups — needs fixing, see work log), `workspace.default.gold_daily_trip_summary` (daily trip/fare/revenue totals — built Nov 12 from clean data)
 
 ## Work log
 
@@ -82,9 +82,18 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
   * Verified: 7,474 day-zone-borough rows whose `no_of_pickups` sum to 6,939,942 — exactly the full `silver_pickup_join` row count, i.e. the gold table still inherits the Nov 8 silver duplication (every duplicated row is counted).
   * Date-boundary note: a few trips in the January source file have pickup timestamps outside the month, so the summary includes 2025-12-31 (10 pickups) and 2026-02-01 (2 pickups).
 
+### Thursday, Nov 12, 2026
+
+* Closed out the silver-duplication follow-up from Nov 8:
+  * Re-ran [silver_yellow_taxi_trips](#notebook-641325409170060) from bronze through a fresh checkpoint (`/Volumes/workspace/default/checkpoints/silver/taxi_trip`). Verified clean: 3,472,530 rows — exactly one copy of the valid trips — with a single uniform `silver_processed_at` run timestamp (~10:20 UTC).
+  * Re-ran [silver_join](#notebook-641325409170058) over the cleaned trips: `silver_pickup_join` = 3,469,971 rows and `silver_dropoff_join` = 3,468,608 rows. The ~2× duplication is now fully resolved across the silver layer.
+* Extended the gold layer in [gold_aggregations](#notebook-641325409170055):
+  * Built `gold_daily_trip_summary` — daily totals (`total_trips`, `total_fare`, `total_revenue`, `total_tips`, `avg_fare`, `avg_distance`) via a `writeStream` in complete output mode with `Trigger.AvailableNow`, checkpoint at `/Volumes/workspace/default/checkpoints/gold/daily_trip_summary`. Verified: 33 day rows (2025-12-31 through 2026-02-01) whose `total_trips` sum to 3,469,971 — exactly the `silver_pickup_join` row count, confirming clean single-count data.
+  * Attempted to rebuild `gold_pickup_zone_summary` from the cleaned data (dropped the table and re-ran the aggregation), but its old checkpoint at `/Volumes/workspace/default/checkpoints/gold/pickup_zone_summary` was left in place — the stream saw no new data and wrote nothing, so the table is currently empty (0 rows).
+  * Built `gold_dropoff_zone_summary`, but as currently written it reads `silver_pickup_join` and groups by `pickup_datetime`/`pickup_location_id`, so it duplicates the pickup summary instead of counting dropoffs (7,474 rows summing to 3,469,971 pickups).
 * Known follow-ups:
-  * Deduplicate or rebuild `silver_yellow_taxi_trips` (drop the second 3,472,530-row append), then re-run `silver_join` with fresh checkpoints so the join views are rebuilt from clean data.
-  * Rebuild `gold_pickup_zone_summary` from the cleaned joins — drop the table and its `/Volumes/workspace/default/checkpoints/gold/pickup_zone_summary` state and re-run the aggregation — so pickup counts drop back to true trip volumes.
-  * Extend the gold layer with more aggregates on top of the join views (dropoff counts, borough revenue, payment-type mix).
-  * Commit the gold notebook changes and the README update to Git.
+  * Rebuild `gold_pickup_zone_summary`: clear its checkpoint directory and re-run so the day/zone/borough pickup counts repopulate from the clean joins.
+  * Fix `gold_dropoff_zone_summary` to aggregate `dropoff_datetime`/`dropoff_location_id` from `silver_dropoff_join`, then rebuild it.
+  * Extend the gold layer with more aggregates on top of the join views (borough revenue, payment-type mix).
+  * Commit the silver and gold notebook changes and this README update to Git.
  
