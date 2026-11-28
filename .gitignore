@@ -1,0 +1,2 @@
+# Raw trip data lives in Unity Catalog volumes (workspace.default.raw_data, workspace.default.taxi_trip_data), not in git
+*.parquet
