@@ -9,7 +9,7 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
 
 ## Project structure
 
-* `Raw Data/` — source files: `taxi_zone_lookup.csv`, the TLC data dictionary PDF, and `Yellow Taxi Trip Data/yellow_tripdata_2026-01.parquet` (Jan 2026 yellow taxi trips, ~64 MB)
+* `Raw Data/` — source files: `taxi_zone_lookup.csv`, the TLC data dictionary PDF, and `Yellow Taxi Trip Data/yellow_tripdata_2026-01.parquet` (Jan 2026 yellow taxi trips, ~64 MB — untracked from Git on Nov 28; the canonical copy lives in the Unity Catalog volumes)
 * `mobility_analytics/bronze/` — bronze-layer notebooks:
   * [Initial batch ingesiton](#notebook-202716205875642) — one-time batch load of the taxi zone lookup (trip loading removed — see Nov 8 log)
   * [Subsequent Stream Ingestion](#notebook-202716205875643) — Auto Loader stream that picks up new monthly trip files (sole trip ingestion path)
@@ -25,7 +25,7 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
 * Unity Catalog volumes: `workspace.default.raw_data` (raw file staging), `workspace.default.taxi_trip_data` (streaming source for Auto Loader), `workspace.default.checkpoints` (stream checkpoint + schema location)
 * Bronze tables: `workspace.default.bronze_taxi_zone_lookup`, `workspace.default.bronze_yellow_taxi_trips`
 * Silver tables: `workspace.default.silver_yellow_taxi_trips`, `workspace.default.silver_taxi_zone_lookup`, `workspace.default.silver_pickup_join`, `workspace.default.silver_dropoff_join` (trips and both join views rebuilt clean on Nov 12 — the Nov 8 duplication is resolved)
-* Gold tables: `workspace.default.gold_pickup_zone_summary` (rebuild pending — currently empty, see work log), `workspace.default.gold_dropoff_zone_summary` (built Nov 12 but currently aggregates pickups — needs fixing, see work log), `workspace.default.gold_daily_trip_summary` (daily trip/fare/revenue totals — built Nov 12 from clean data)
+* Gold tables: `workspace.default.gold_pickup_zone_summary` (pickups per day/zone/borough — rebuilt clean Nov 28, see work log), `workspace.default.gold_dropoff_zone_summary` (dropoffs per day/zone/borough — rebuilt clean Nov 28, see work log), `workspace.default.gold_daily_trip_summary` (daily trip/fare/revenue totals — built Nov 12 from clean data)
 
 ## Work log
 
@@ -96,4 +96,16 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
   * Fix `gold_dropoff_zone_summary` to aggregate `dropoff_datetime`/`dropoff_location_id` from `silver_dropoff_join`, then rebuild it.
   * Extend the gold layer with more aggregates on top of the join views (borough revenue, payment-type mix).
   * Commit the silver and gold notebook changes and this README update to Git.
+
+### Saturday, Nov 28, 2026
+
+* Full project audit and cleanup, closing the gold-layer follow-ups from Nov 12:
+  * Fixed [gold_aggregations](#notebook-641325409170055): the dropoff aggregation now reads `silver_dropoff_join` grouped by `dropoff_datetime`/`dropoff_location_id` (it was mistakenly aggregating pickups), its count column was renamed to `no_of_dropoffs`, the shared `df` variable was split into `df_pickup_agg`/`df_dropoff_agg`, and the drop-tables cell now clears both zone summaries before a rebuild.
+  * Cleared the stale gold checkpoints (`/Volumes/workspace/default/checkpoints/gold/pickup_zone_summary` and `.../dropoff_zone_summary`) that had been blocking rebuilds since Nov 12.
+  * Dropped and rebuilt both zone summaries from the clean silver joins. Verified: `gold_pickup_zone_summary` = 7,474 day-zone-borough rows whose `no_of_pickups` sum to 3,469,971 — exactly the `silver_pickup_join` row count; `gold_dropoff_zone_summary` = 7,953 rows whose `no_of_dropoffs` sum to 3,468,608 — exactly the `silver_dropoff_join` row count. All three gold tables are now correct.
+  * Repo hygiene: added `.gitignore` (raw trip data lives in Unity Catalog volumes, not Git) and untracked the 62 MB `yellow_tripdata_2026-01.parquet` (file kept on disk).
+* Known follow-ups:
+  * `end_tmstp` is still always NULL in bronze.
+  * `silver_yellow_taxi_trips` has no dedup guard against accidental double-runs (the original duplication cause).
+  * Merge `feature_20261112` into main via PR; optionally delete the merged feature branches on GitHub.
  
