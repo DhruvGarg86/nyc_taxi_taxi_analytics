@@ -27,6 +27,20 @@ NYC Yellow Taxi analytics project built on a medallion architecture (bronze → 
 * Silver tables: `workspace.default.silver_yellow_taxi_trips`, `workspace.default.silver_taxi_zone_lookup`, `workspace.default.silver_pickup_join`, `workspace.default.silver_dropoff_join` (trips and both join views rebuilt clean on Nov 12 — the Nov 8 duplication is resolved)
 * Gold tables: `workspace.default.gold_pickup_zone_summary` (pickups per day/zone/borough — rebuilt clean Nov 28, see work log), `workspace.default.gold_dropoff_zone_summary` (dropoffs per day/zone/borough — rebuilt clean Nov 28, see work log), `workspace.default.gold_daily_trip_summary` (daily trip/fare/revenue totals — built Nov 12 from clean data)
 
+## How to run
+
+Run the notebooks in medallion order (all streams use `Trigger.AvailableNow` — one-shot runs, not continuous):
+
+1. **Bronze — [Subsequent Stream Ingestion](#notebook-202716205875643)** ingests new monthly parquet files from `workspace.default.taxi_trip_data` into `bronze_yellow_taxi_trips`. [Initial batch ingesiton](#notebook-202716205875642) is a one-time zone-lookup load only — never route trips through it again.
+2. **Silver — [silver_taxi_zone](#notebook-641325409170059), [silver_yellow_taxi_trips](#notebook-641325409170060), [silver_join](#notebook-641325409170058)** — dedupes the zone lookup, conforms/validates trips, and enriches them with zone/borough names into the pickup/dropoff join views.
+3. **Gold — [gold_aggregations](#notebook-641325409170055)** — drops and rebuilds the two zone summaries and the daily summary from the silver joins.
+
+Cautions:
+
+* Do not re-run a `writeStream` notebook twice without clearing its checkpoint — appended data duplicates (the cause of the Nov 7/Nov 8 incidents). When rebuilding a table on purpose, drop the table **and** clear its checkpoint directory first, as the gold notebook now does for the zone summaries.
+* `Initial batch ingesiton` writes with `mode("overwrite")` — re-running it would wipe stream-appended data.
+* Raw trip data is not in Git; stage new monthly files into `workspace.default.taxi_trip_data` and let Auto Loader pick them up.
+
 ## Work log
 
 ### Friday, Nov 6, 2026
